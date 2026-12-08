@@ -27,11 +27,14 @@
 | 域外无关提问或平坦低证据 Logits 进入核对单生成 | 未校准概率盲目放行导致编造航标检修步骤 | 结合温度缩放平移 LogSumExp、Helmholtz 自由能门限与领域词重叠度联合拒答 | `src/lighthouse_ops_rag/optic_ground_check/service.py` | `tests/test_optic_ground_check.py` |
 | 并发发版或作废通告时携带过期版本号 | 后提交请求静默覆盖最新规程或已作废通告重新生效 | 在 SQLite WAL `BEGIN IMMEDIATE` 事务内校验 `expected_version == active_version` 并广播失效下游三处缓存 | `src/lighthouse_ops_rag/marine_edition_vault/service.py` | `tests/test_marine_edition_vault.py` |
 | 离线评测中出现空检索集、无相关文档或无断言生成 | 计算 Recall、Grounding 或 ECE 时发生 `ZeroDivisionError` | 显式区分空态状态码并返回有界结果与空态统计计数 | `src/lighthouse_ops_rag/navaid_rag_eval/service.py` | `tests/test_navaid_rag_eval.py` |
+| 俗称（灯笼、信标）或读数简称（电压、频点）跨设备族可指代多义 | 直接召回把另一种设备的读数拼进核对单，召回失真 | 结合对话前序与授权有效候选池判定能否唯一绑定，否则输出追问而不出单 | `src/lighthouse_ops_rag/beacon_dialog_lexer/service.py` / `src/lighthouse_ops_rag/rag_pipeline.py` | `tests/test_beacon_dialog_lexer.py` / `tests/test_end_to_end.py` |
+| 核对句把规程限值比较方向说反（不大于→不小于） | 检修员按错误方向整定，造成设备损坏或漏检 | 提取数值限值比较方向并与绑定条文逐一比对，不一致判 `LIMIT_DIRECTION_INVERTED` 阻断 | `src/lighthouse_ops_rag/optic_ground_check/service.py` | `tests/test_optic_ground_check.py` |
+| 仅提及灯塔但与检修无关的提问（餐厅、咖啡机、天气） | 领域词重叠度被动拉高，误生成航标检修步骤 | 在领域重叠门限之外增加检修话题判定，命中 `OOD_MAINTENANCE_UNRELATED` 拒答 | `src/lighthouse_ops_rag/optic_ground_check/service.py` | `tests/test_optic_ground_check.py` |
 
 ## 4. 核心一致性与工程不变式
 - **前置权限零泄漏不变式**：海区、台站与密级 ACL 裁剪以及半开 UTC `[start, end)` 时间窗过滤在任何检索打分前执行，未授权文档永不进入候选集。
 - **版本单调与缓存广播一致性**：`marine_edition_vault` 每次提交发版、作废或回切均严格单调递增 `active_version`，生成确定性 `config_hash` 并同步失效 `sea_acl_pruner`、`navaid_rev_resolver` 与 `beacon_cite_ledger` 缓存。
-- **台账防篡改与原子持久化**：所有核对单结果以 SHA-256 链式哈希写入 SQLite WAL 台账，快照导出通过同目录临时文件落盘加 `os.fsync` 与 `os.replace` 原子替换完成。
+- **台账防篡改与原子持久化**：所有核对单结果以 SHA-256 链式哈希写入 SQLite WAL 台账，快照导出通过同目录临时文件落盘加 `os.fsync` 与 `os.replace` 原子替换完成。并发记账与导出共用一次 WAL 读快照，导出回执的 `entry_count`/`head_hash` 与归档 JSON 的 `entries` 对应同一批记录。
 
 ## 5. 当前范围与运行边界
 - 纯 Python 3.11 标准库实现，零第三方运行时包依赖，离线自足运行，兼容 `linux/arm64` 与 `linux/amd64` 容器环境。

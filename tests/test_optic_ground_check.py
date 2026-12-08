@@ -118,3 +118,76 @@ class TestOpticGroundCheck(unittest.TestCase):
         )
         self.assertEqual(report.status, "REFUSED_OOD")
         self.assertEqual(report.reason_code, "OOD_NO_AUTHORIZED_EVIDENCE")
+
+
+class TestChecklistDecisionGuards(unittest.TestCase):
+    """Guards for comparison direction, invented limits, and unrelated requests."""
+
+    def setUp(self) -> None:
+        self.checker = OpticGroundCheckService()
+        self.clause = SupportingClause(
+            doc_id="SPEC-RACON-09",
+            clause_id="SPEC-RACON-09#C1",
+            title="X波段雷达应答器RACON发射机驻波比检修规程",
+            body=(
+                "在渤海海峡及东海群岛灯塔检修9370MHz X波段雷达应答器RACON时，"
+                "须先断开主备直流馈电并核查馈线驻波比不大于1.35；"
+                "确认摩尔斯编码字符K脉冲宽度与静默间隔符合航标通告表设定。"
+            ),
+            rrf_score=0.016,
+            bm25_score=3.8,
+            cosine_score=0.92,
+        )
+
+    def test_reversed_limit_direction_fails_verification(self) -> None:
+        correct = self.checker.verify_and_ground(
+            "9370MHz RACON 驻波比检修",
+            [self.clause],
+            candidate_sentences=["依据 SPEC-RACON-09：核查馈线驻波比不大于1.35。"],
+        )
+        self.assertEqual(correct.status, "VERIFIED")
+
+        for flipped in (
+            "依据 SPEC-RACON-09：核查馈线驻波比不小于1.35。",
+            "依据 SPEC-RACON-09：核查馈线驻波比≥1.35。",
+        ):
+            report = self.checker.verify_and_ground(
+                "9370MHz RACON 驻波比检修",
+                [self.clause],
+                candidate_sentences=[flipped],
+            )
+            self.assertEqual(report.status, "REFUSED_UNGROUNDED")
+            self.assertEqual(report.claims[0].reason_code, "LIMIT_DIRECTION_INVERTED")
+            self.assertFalse(report.claims[0].grounded)
+
+    def test_invented_numeric_limit_is_rejected(self) -> None:
+        report = self.checker.verify_and_ground(
+            "9370MHz RACON 驻波比检修",
+            [self.clause],
+            candidate_sentences=["依据 SPEC-RACON-09：核查馈线驻波比不大于1.5。"],
+        )
+        self.assertEqual(report.claims[0].reason_code, "UNSUPPORTED_NUMERIC_LIMIT")
+
+    def test_unrelated_request_that_mentions_lighthouse_is_refused(self) -> None:
+        for query in (
+            "灯塔旁边新开的餐厅收银系统开票二维码怎么配置？",
+            "老铁山灯塔的咖啡机除垢步骤是什么？",
+            "灯塔 今天天气如何",
+        ):
+            report = self.checker.verify_and_ground(query, [self.clause])
+            self.assertEqual(report.status, "REFUSED_OOD")
+            self.assertEqual(report.reason_code, "OOD_MAINTENANCE_UNRELATED")
+            self.assertEqual(report.claims, ())
+
+    def test_unrelated_request_with_no_evidence_uses_unrelated_code(self) -> None:
+        report = self.checker.verify_and_ground(
+            "灯塔的咖啡机除垢步骤是什么？", []
+        )
+        self.assertEqual(report.status, "REFUSED_OOD")
+        self.assertEqual(report.reason_code, "OOD_MAINTENANCE_UNRELATED")
+
+    def test_maintenance_question_is_not_treated_as_unrelated(self) -> None:
+        report = self.checker.verify_and_ground(
+            "灯塔航标检修规程里驻波比限值是多少？", [self.clause]
+        )
+        self.assertNotEqual(report.reason_code, "OOD_MAINTENANCE_UNRELATED")

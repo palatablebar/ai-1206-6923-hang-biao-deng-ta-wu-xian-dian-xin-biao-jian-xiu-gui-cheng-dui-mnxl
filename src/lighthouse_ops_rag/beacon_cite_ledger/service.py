@@ -180,39 +180,45 @@ class BeaconCiteLedgerService:
             created_at_utc=now,
         )
 
-    def list_entries(self) -> list[LedgerEntryRecord]:
-        """Fetch all ledger entries in append order."""
+    def _read_rows_snapshot(self) -> list[Any]:
+        """Read the entire ledger in one WAL read transaction.
+
+        A concurrent append may commit between two independent SELECTs.  Opening one
+        deferred transaction pins a consistent snapshot so the exported rows, the
+        entry count, and the head hash all describe the same batch of records.
+        """
         conn = open_wal_connection(self._db_path)
         try:
+            conn.execute("BEGIN;")
             rows = conn.execute("SELECT * FROM cite_ledger ORDER BY seq_id ASC;").fetchall()
-            return [
-                LedgerEntryRecord(
-                    seq_id=int(r["seq_id"]),
-                    entry_id=str(r["entry_id"]),
-                    prev_hash=str(r["prev_hash"]),
-                    entry_hash=str(r["entry_hash"]),
-                    config_hash=str(r["config_hash"]),
-                    inspector_id=str(r["inspector_id"]),
-                    sea_zone=str(r["sea_zone"]),
-                    decision_status=str(r["decision_status"]),
-                    cited_clauses=tuple(json.loads(r["cited_clauses_json"])),
-                    revoked_cite_count=int(r["revoked_cite_count"]),
-                    payload=json.loads(r["payload_json"]),
-                    created_at_utc=str(r["created_at_utc"]),
-                )
-                for r in rows
-            ]
+            conn.execute("COMMIT;")
+            return rows
+        except Exception:
+            conn.execute("ROLLBACK;")
+            raise
         finally:
             conn.close()
 
-    def verify_chain(self) -> ChainVerificationResult:
-        """Recompute every entry hash from genesis to detect tampering or broken links."""
-        conn = open_wal_connection(self._db_path)
-        try:
-            rows = conn.execute("SELECT * FROM cite_ledger ORDER BY seq_id ASC;").fetchall()
-        finally:
-            conn.close()
+    def _rows_to_entries(self, rows: Sequence[Any]) -> list[LedgerEntryRecord]:
+        return [
+            LedgerEntryRecord(
+                seq_id=int(r["seq_id"]),
+                entry_id=str(r["entry_id"]),
+                prev_hash=str(r["prev_hash"]),
+                entry_hash=str(r["entry_hash"]),
+                config_hash=str(r["config_hash"]),
+                inspector_id=str(r["inspector_id"]),
+                sea_zone=str(r["sea_zone"]),
+                decision_status=str(r["decision_status"]),
+                cited_clauses=tuple(json.loads(r["cited_clauses_json"])),
+                revoked_cite_count=int(r["revoked_cite_count"]),
+                payload=json.loads(r["payload_json"]),
+                created_at_utc=str(r["created_at_utc"]),
+            )
+            for r in rows
+        ]
 
+    def _verify_rows(self, rows: Sequence[Any]) -> ChainVerificationResult:
         expected_prev = GENESIS_HASH
         broken: list[int] = []
         head_hash = GENESIS_HASH
@@ -245,10 +251,23 @@ class BeaconCiteLedgerService:
             reason_code="CHAIN_INTACT" if valid else "CHAIN_TAMPERED",
         )
 
+    def list_entries(self) -> list[LedgerEntryRecord]:
+        """Fetch all ledger entries in append order."""
+        return self._rows_to_entries(self._read_rows_snapshot())
+
+    def verify_chain(self) -> ChainVerificationResult:
+        """Recompute every entry hash from genesis to detect tampering or broken links."""
+        return self._verify_rows(self._read_rows_snapshot())
+
     def export_atomic_snapshot(self, export_path: str | Path) -> LedgerExportReceipt:
-        """Verify chain integrity and export snapshot JSON atomically via os.replace."""
-        verification = self.verify_chain()
-        entries = self.list_entries()
+        """Verify chain integrity and export snapshot JSON atomically via os.replace.
+
+        The receipt and the archived JSON are derived from a single read snapshot so
+        that concurrent appends cannot make them describe different record batches.
+        """
+        rows = self._read_rows_snapshot()
+        verification = self._verify_rows(rows)
+        entries = self._rows_to_entries(rows)
         snapshot_doc = {
             "active_config_hash": self._active_config_hash,
             "chain_valid": verification.valid,

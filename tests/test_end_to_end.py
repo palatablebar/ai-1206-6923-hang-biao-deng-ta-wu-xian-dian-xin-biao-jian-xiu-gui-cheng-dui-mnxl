@@ -214,3 +214,141 @@ class TestEndToEndLighthouseOpsRag(unittest.TestCase):
         self.assertNotIn("SEC-MIL-01", res["grounding"]["cited_doc_ids"])
         for hit in res["retrieval"]["hits"]:
             self.assertNotEqual(hit["doc_id"], "SEC-MIL-01")
+
+
+class TestChecklistDecisionDispatch(unittest.TestCase):
+    """The pipeline must choose between emitting, clarifying, and refusing."""
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.pipeline = LighthouseOpsRagPipeline(
+            db_path=Path(self._tmpdir.name) / "decision.sqlite3",
+            export_path=Path(self._tmpdir.name) / "decision_ledger.json",
+        )
+        self.inspector = InspectorContext(
+            inspector_id="INS-DEC",
+            allowed_sea_zones=("BOHAI_STRAIT",),
+            allowed_stations=("LH-BH-04",),
+            clearance_tier="REGIONAL_CREW",
+            query_utc="2026-08-15T10:00:00Z",
+        )
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def _run(self, turns, entry_id: str, candidate_sentences=None):
+        return self.pipeline.run_inspection_query(
+            "SESS-DEC",
+            turns,
+            self.inspector,
+            candidate_sentences=candidate_sentences,
+            entry_id=entry_id,
+        )
+
+    def test_normal_multi_turn_emits_checklist(self) -> None:
+        result = self._run(
+            [
+                RawDialogTurn("T1", "inspector", "巡检渤海海峡老铁山灯塔 LH-BH-04 的 RACON 雷达应答器。"),
+                RawDialogTurn("T2", "inspector", "它工作在9370MHz，驻波比和摩尔斯编码检修要查什么？"),
+            ],
+            "CHK-DEC-EMIT",
+        )
+        self.assertEqual(result["decision"]["outcome"], "EMIT_CHECKLIST")
+        self.assertEqual(result["grounding"]["status"], "VERIFIED")
+
+    def test_ambiguous_reading_asks_clarification_and_emits_no_checklist(self) -> None:
+        result = self._run(
+            [RawDialogTurn("T1", "inspector", "老铁山灯塔的蓄电池电压需要查什么？")],
+            "CHK-DEC-ASK",
+        )
+        self.assertEqual(result["decision"]["outcome"], "ASK_CLARIFICATION")
+        self.assertEqual(result["grounding"]["status"], "CLARIFICATION_REQUIRED")
+        self.assertEqual(result["grounding"]["claims"], [])
+        self.assertEqual(result["ledger"]["revoked_cite_count"], 0)
+        entries = {e.entry_id: e for e in self.pipeline.cite_ledger.list_entries()}
+        self.assertEqual(entries["CHK-DEC-ASK"].decision_status, "CLARIFICATION_ASKED")
+
+    def test_prior_turn_resolves_nickname_and_emits(self) -> None:
+        result = self._run(
+            [
+                RawDialogTurn("T1", "inspector", "老铁山灯塔旋转主灯需要检修什么？"),
+                RawDialogTurn("T2", "inspector", "灯笼的碳刷怎么查？"),
+            ],
+            "CHK-DEC-PINNED",
+        )
+        self.assertEqual(result["decision"]["outcome"], "EMIT_CHECKLIST")
+        self.assertIn("SPEC-OPTIC-03", result["grounding"]["cited_doc_ids"])
+
+    def test_lighthouse_mention_with_unrelated_topic_is_refused(self) -> None:
+        result = self._run(
+            [RawDialogTurn("T1", "inspector", "灯塔旁边新开的餐厅收银系统开票二维码怎么配置？")],
+            "CHK-DEC-REFUSE",
+        )
+        self.assertEqual(result["decision"]["outcome"], "REFUSE")
+        self.assertEqual(result["grounding"]["status"], "REFUSED_OOD")
+        self.assertEqual(result["grounding"]["reason_code"], "OOD_MAINTENANCE_UNRELATED")
+        self.assertEqual(result["grounding"]["claims"], [])
+        entries = {e.entry_id: e for e in self.pipeline.cite_ledger.list_entries()}
+        self.assertEqual(entries["CHK-DEC-REFUSE"].decision_status, "REFUSED_IRRELEVANT")
+
+    def test_reversed_limit_sentence_does_not_pass_pipeline_verification(self) -> None:
+        result = self._run(
+            [RawDialogTurn("T1", "inspector", "9370MHz RACON 驻波比检修")],
+            "CHK-DEC-FLIP",
+            candidate_sentences=["依据 SPEC-RACON-09：核查馈线驻波比不小于1.35。"],
+        )
+        self.assertEqual(result["grounding"]["status"], "REFUSED_UNGROUNDED")
+        self.assertEqual(
+            result["grounding"]["claims"][0]["reason_code"], "LIMIT_DIRECTION_INVERTED"
+        )
+        self.assertEqual(result["grounding"]["cited_doc_ids"], [])
+        entries = {e.entry_id: e for e in self.pipeline.cite_ledger.list_entries()}
+        self.assertEqual(entries["CHK-DEC-FLIP"].decision_status, "REFUSED_UNGROUNDED")
+
+
+class TestAmbiguityScopeResolution(unittest.TestCase):
+    """Authorized recall scope may pin a nickname without an extra question."""
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.pipeline = LighthouseOpsRagPipeline(
+            db_path=Path(self._tmpdir.name) / "scope.sqlite3",
+            export_path=Path(self._tmpdir.name) / "scope_ledger.json",
+        )
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def _query(self, inspector: InspectorContext, text: str, entry_id: str):
+        return self.pipeline.run_inspection_query(
+            "SESS-SCOPE",
+            [RawDialogTurn("T1", "inspector", text)],
+            inspector,
+            entry_id=entry_id,
+        )
+
+    def test_beacon_nickname_pinned_by_authorized_sea_zone(self) -> None:
+        # "无线电信标" can be DGPS or AIS; only AIS clauses fall inside the
+        # inspector's East-China ACL scope, so the recall cannot drift.
+        inspector = InspectorContext(
+            inspector_id="INS-EC",
+            allowed_sea_zones=("EAST_CHINA_ARCHIPELAGO",),
+            allowed_stations=("LH-EC-11",),
+            clearance_tier="REGIONAL_CREW",
+            query_utc="2026-08-15T10:00:00Z",
+        )
+        result = self._query(inspector, "东海群岛航标台的无线电信标需要检修什么？", "CHK-SCOPE-EC")
+        self.assertEqual(result["decision"]["outcome"], "EMIT_CHECKLIST")
+        self.assertEqual(result["grounding"]["cited_doc_ids"], ["SPEC-AIS-05"])
+
+    def test_status_value_added_to_api_does_not_change_acl_leak_guards(self) -> None:
+        inspector = InspectorContext(
+            inspector_id="INS-BH-S",
+            allowed_sea_zones=("BOHAI_STRAIT",),
+            clearance_tier="PUBLIC_COASTAL",
+            query_utc="2026-08-15T12:00:00Z",
+        )
+        result = self._query(inspector, "老铁山灯塔的无线电信标需要检修什么？", "CHK-SCOPE-BH")
+        # AIS and restricted-military clauses remain outside the authorized pool.
+        self.assertNotIn("SPEC-AIS-05", result["grounding"]["cited_doc_ids"])
+        self.assertNotIn("SEC-MIL-01", result["grounding"]["cited_doc_ids"])

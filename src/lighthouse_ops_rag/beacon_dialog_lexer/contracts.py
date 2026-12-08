@@ -50,6 +50,16 @@ class CorefBinding:
     char_span: CharOffsetSpan
 
 
+@dataclass(frozen=True)
+class AmbiguityDiagnostic:
+    """A slot whose colloquial surface form can map to more than one equipment/reading family."""
+
+    slot: str
+    surface: str
+    candidates: tuple[str, ...]
+    reason_code: str
+
+
 @dataclass
 class DialogSessionState:
     """Mutable session context carried across multi-turn beacon inspection follow-ups."""
@@ -60,6 +70,11 @@ class DialogSessionState:
     active_sea_zone: str | None = None
     active_frequency: str | None = None
     turn_history: list[str] = field(default_factory=list)
+    # Every distinct antecedent mentioned in the session.  Used to tell whether a
+    # follow-up pronoun can be resolved silently or must be clarified.
+    mentioned_beacon_types: list[str] = field(default_factory=list)
+    mentioned_station_ids: list[str] = field(default_factory=list)
+    mentioned_readings: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -76,3 +91,5 @@ class LexedTurnResult:
     resolved_query: str
     intent: str
     detected_anomalies: tuple[str, ...]
+    ambiguities: tuple[AmbiguityDiagnostic, ...] = ()
+    clarification_required: bool = False

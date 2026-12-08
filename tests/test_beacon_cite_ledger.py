@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 import tempfile
+import threading
 import unittest
 
 from lighthouse_ops_rag.beacon_cite_ledger import (
@@ -126,3 +127,59 @@ class TestBeaconCiteLedger(unittest.TestCase):
                 revoked_cite_count=0,
                 payload={},
             )
+
+
+class TestConcurrentLedgerConsistency(unittest.TestCase):
+    """Export receipts and archived JSON must describe the same batch of records."""
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmpdir.name) / "ledger-concurrent.sqlite3"
+        self.ledger = BeaconCiteLedgerService(self.db_path, initial_config_hash="cfg-v1")
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def test_export_receipt_matches_snapshot_under_concurrent_appends(self) -> None:
+        export_file = Path(self._tmpdir.name) / "snapshot-concurrent.json"
+        stop = threading.Event()
+        appended: list[str] = []
+        append_lock = threading.Lock()
+
+        def writer() -> None:
+            idx = 0
+            while not stop.is_set():
+                idx += 1
+                entry_id = f"CHK-W-{idx}"
+                self.ledger.append_entry(
+                    entry_id=entry_id,
+                    inspector_id="INS-W",
+                    sea_zone="BOHAI_STRAIT",
+                    decision_status="VERIFIED",
+                    cited_clauses=(),
+                    revoked_cite_count=0,
+                    payload={"idx": idx},
+                )
+                with append_lock:
+                    appended.append(entry_id)
+
+        thread = threading.Thread(target=writer, daemon=True)
+        thread.start()
+        try:
+            for _ in range(20):
+                receipt = self.ledger.export_atomic_snapshot(export_file)
+                # The written JSON must describe exactly the same batch whose
+                # head hash and count the receipt reports.
+                data = json.loads(export_file.read_text(encoding="utf-8"))
+                self.assertEqual(receipt.entry_count, data["total_entries"])
+                self.assertEqual(receipt.entry_count, len(data["entries"]))
+                self.assertEqual(receipt.head_hash, data["head_hash"])
+                if receipt.entry_count:
+                    self.assertEqual(data["entries"][-1]["entry_hash"], receipt.head_hash)
+                else:
+                    self.assertEqual(receipt.head_hash, GENESIS_HASH)
+        finally:
+            stop.set()
+            thread.join(timeout=5)
+
+        self.assertTrue(self.ledger.verify_chain().valid)

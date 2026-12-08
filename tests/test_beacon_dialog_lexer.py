@@ -94,3 +94,50 @@ class TestBeaconDialogLexer(unittest.TestCase):
         self.assertEqual(span.surface_text, "")
         self.assertEqual(span.orig_start, 0)
         self.assertEqual(span.orig_end, 0)
+
+
+class TestDialogAmbiguityGuards(unittest.TestCase):
+    """A colloquial term may denote different devices/readings across beacon families."""
+
+    def setUp(self) -> None:
+        self.lexer = BeaconDialogLexerService()
+
+    def _last(self, turns: list[RawDialogTurn]):
+        _, results = self.lexer.lex_conversation("S-AMB", turns)
+        return results[-1]
+
+    def test_unpinned_nickname_requires_clarification(self) -> None:
+        res = self._last([RawDialogTurn("T1", "inspector", "老铁山灯塔的灯笼需要检修什么？")])
+        self.assertTrue(res.clarification_required)
+        self.assertEqual(res.ambiguities[0].slot, "beacon_type")
+        self.assertEqual(res.ambiguities[0].reason_code, "AMBIGUOUS_DEVICE_NICKNAME")
+        self.assertEqual(
+            set(res.ambiguities[0].candidates), {"ROTATING_OPTIC", "SOLAR_LED_LANTERN"}
+        )
+
+    def test_prior_turn_pins_nickname_without_extra_question(self) -> None:
+        res = self._last([
+            RawDialogTurn("T1", "inspector", "老铁山灯塔旋转主灯需要检修什么？"),
+            RawDialogTurn("T2", "inspector", "灯笼的碳刷怎么查？"),
+        ])
+        self.assertFalse(res.clarification_required)
+        self.assertIn("ROTATING_OPTIC", res.resolved_query)
+
+    def test_unpinned_reading_shorthand_requires_clarification(self) -> None:
+        res = self._last([RawDialogTurn("T1", "inspector", "老铁山灯塔的蓄电池电压需要查什么？")])
+        self.assertTrue(res.clarification_required)
+        self.assertEqual(res.ambiguities[0].slot, "reading")
+        self.assertEqual(res.ambiguities[0].reason_code, "AMBIGUOUS_READING_NAME")
+
+    def test_reading_pinned_in_prior_turn_needs_no_question(self) -> None:
+        res = self._last([
+            RawDialogTurn("T1", "inspector", "老铁山灯塔的蓄电池浮充电压需要查什么？"),
+            RawDialogTurn("T2", "inspector", "电压多久复核一次？"),
+        ])
+        self.assertFalse(any(a.slot == "reading" for a in res.ambiguities))
+
+    def test_explicit_device_type_is_not_reopened_as_nickname(self) -> None:
+        res = self._last([
+            RawDialogTurn("T1", "inspector", "老铁山灯塔 RACON 雷达应答器检修什么？"),
+        ])
+        self.assertFalse(res.clarification_required)

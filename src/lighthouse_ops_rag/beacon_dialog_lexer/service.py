@@ -7,6 +7,7 @@ import unicodedata
 from typing import Sequence
 
 from .contracts import (
+    AmbiguityDiagnostic,
     CharOffsetSpan,
     CorefBinding,
     DialogSessionState,
@@ -25,10 +26,10 @@ VOLTAGE_RE = re.compile(r"\b\d+(?:\.\d+)?\s*v\b", re.IGNORECASE)
 VSWR_RE = re.compile(r"(?:驻波比|vswr)\s*[:：<=≤]?\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
 
 BEACON_TYPE_ALIASES: dict[str, tuple[str, ...]] = {
-    "RACON": ("racon", "雷达应答器", "应答器", "x波段应答器"),
-    "DGPS_BEACON": ("dgps", "差分信标", "差分无线电信标", "无线电信标", "rtcm"),
+    "RACON": ("racon", "雷达应答器", "x波段应答器"),
+    "DGPS_BEACON": ("dgps", "差分信标", "差分无线电信标", "rtcm"),
     "AIS_ATON": ("ais", "ais航标", "21号电文", "实体航标台"),
-    "ROTATING_OPTIC": ("牛眼透镜", "旋转主灯", "旋转灯器", "灯笼", "闪光周期"),
+    "ROTATING_OPTIC": ("牛眼透镜", "旋转主灯", "旋转灯器", "闪光周期"),
     "SOLAR_LED_LANTERN": ("led灯笼", "光伏", "太阳能灯器", "北斗短报文"),
 }
 
@@ -38,6 +39,29 @@ SEA_ZONE_ALIASES: dict[str, tuple[str, ...]] = {
     "SOUTH_REEF_SECTOR": ("南海岛礁", "south_reef_sector"),
     "TAIWAN_STRAIT_NORTH": ("台湾海峡北区", "taiwan_strait_north"),
     "RESTRICTED_MILITARY_CHANNEL": ("管制军用航道", "军用航道", "restricted_military_channel"),
+}
+
+# Colloquial device nicknames whose surface form alone can denote more than one
+# equipment family.  They resolve only when the dialog (or the known equipment
+# scope) has already pinned one of the candidate families; otherwise a checklist
+# built on the guess would recall the wrong readings, so the system must ask.
+COLLOQUIAL_BEACON_TERMS: dict[str, tuple[str, ...]] = {
+    "灯笼": ("ROTATING_OPTIC", "SOLAR_LED_LANTERN"),
+    "灯器": ("ROTATING_OPTIC", "SOLAR_LED_LANTERN"),
+    "信标": ("DGPS_BEACON", "AIS_ATON"),
+    "无线电信标": ("DGPS_BEACON", "AIS_ATON"),
+    "应答器": ("RACON", "AIS_ATON"),
+    "航标台": ("AIS_ATON", "DGPS_BEACON"),
+}
+
+# Reading names that are shared by physically different indicators.  Asking for
+# "电压" or "频点" without a unit/context can match several clause readings, so a
+# unique clause bearing the exact reading name is required before emitting.
+AMBIGUOUS_READING_TERMS: dict[str, tuple[str, ...]] = {
+    "电压": ("浮充电压", "发射管阴极电压", "蓄电池端电压"),
+    "频点": ("工作频点", "本振频点", "中频频点"),
+    "功率": ("发射功率", "功放输出功率", "降额功率"),
+    "周期": ("闪光周期", "心跳周期", "巡检周期"),
 }
 
 PRONOUN_SPECS: tuple[tuple[str, str], ...] = (
@@ -139,6 +163,71 @@ class BeaconDialogLexerService:
                 return intent
         return "general_ops"
 
+    def _covered_by_span(
+        self, start: int, end: int, spans: Sequence[tuple[int, int]]
+    ) -> bool:
+        return any(s <= start and end <= e for s, e in spans)
+
+    def _detect_ambiguities(
+        self,
+        norm_text: str,
+        explicit_type_spans: Sequence[tuple[int, int]],
+        pronoun_spans: Sequence[tuple[int, int]],
+        established_types: Sequence[str],
+        established_readings: Sequence[str] = (),
+    ) -> tuple[list[AmbiguityDiagnostic], set[str]]:
+        """Detect colloquial device names and shared reading names that cannot be pinned down.
+
+        Returns unresolved diagnostics plus device types that the earlier conversation
+        already fixed (so a follow-up needs no extra question).
+        """
+        ambiguities: list[AmbiguityDiagnostic] = []
+        resolved_types: set[str] = set()
+
+        for term, candidates in COLLOQUIAL_BEACON_TERMS.items():
+            start = norm_text.find(term)
+            if start == -1 or self._covered_by_span(start, start + len(term), explicit_type_spans):
+                continue
+            if self._covered_by_span(start, start + len(term), pronoun_spans):
+                continue
+            matched = [c for c in candidates if c in established_types]
+            if len(matched) == 1:
+                resolved_types.add(matched[0])
+                continue
+            ambiguities.append(
+                AmbiguityDiagnostic(
+                    slot="beacon_type",
+                    surface=term,
+                    candidates=tuple(matched or candidates),
+                    reason_code="AMBIGUOUS_DEVICE_NICKNAME",
+                )
+            )
+
+        for term, readings in AMBIGUOUS_READING_TERMS.items():
+            start = norm_text.find(term)
+            if start == -1:
+                continue
+            present = [r for r in readings if r in norm_text]
+            if len(present) == 1:
+                continue
+            # If the conversation already asked about exactly one of these readings,
+            # the follow-up shorthand ("电压") means that reading; no extra question.
+            established = [r for r in readings if r in established_readings]
+            if len(established) == 1:
+                continue
+            # Report the readings seen in this dialog when there is more than one,
+            # otherwise the full canonical set for that shorthand.
+            pool = established or present or list(readings)
+            ambiguities.append(
+                AmbiguityDiagnostic(
+                    slot="reading",
+                    surface=term,
+                    candidates=tuple(pool),
+                    reason_code="AMBIGUOUS_READING_NAME",
+                )
+            )
+        return ambiguities, resolved_types
+
     def lex_turn(self, turn: RawDialogTurn, state: DialogSessionState) -> LexedTurnResult:
         """Clean utterance, extract beacon entities with exact offsets, and resolve coreferences."""
         norm_text, char_map, utf8_offsets, anomalies = self.normalize_with_alignment(turn.text)
@@ -151,6 +240,8 @@ class BeaconDialogLexerService:
                 ExtractedEntity("station_id", canonical, span.surface_text, span, turn.turn_id)
             )
             state.active_station_id = canonical
+            if canonical not in state.mentioned_station_ids:
+                state.mentioned_station_ids.append(canonical)
 
         for match in FREQ_RE.finditer(norm_text):
             span = self.build_span(turn.text, char_map, utf8_offsets, match.start(), match.end())
@@ -173,7 +264,11 @@ class BeaconDialogLexerService:
                 ExtractedEntity("vswr_limit", match.group(1), span.surface_text, span, turn.turn_id)
             )
 
+        explicit_type_spans: list[tuple[int, int]] = []
+        hit_types: set[str] = set()
         for beacon_type, aliases in BEACON_TYPE_ALIASES.items():
+            if any(alias in norm_text for alias in aliases):
+                hit_types.add(beacon_type)
             for alias in aliases:
                 idx = norm_text.find(alias)
                 if idx != -1:
@@ -186,7 +281,23 @@ class BeaconDialogLexerService:
                         )
                     )
                     state.active_beacon_type = beacon_type
+                    if beacon_type not in state.mentioned_beacon_types:
+                        state.mentioned_beacon_types.append(beacon_type)
                     break
+            # Record every occurrence of every explicit alias, including aliases that
+            # nest inside a longer one ("应答器" inside "雷达应答器"), so a nickname
+            # search never re-opens an already explicit device mention.
+            for alias in aliases:
+                start = norm_text.find(alias)
+                while start != -1:
+                    explicit_type_spans.append((start, start + len(alias)))
+                    start = norm_text.find(alias, start + 1)
+            # A nickname nested inside an explicit alias that was found (e.g.
+            # "应答器" inside "雷达应答器") is already pinned by that alias.
+        for readings in AMBIGUOUS_READING_TERMS.values():
+            for reading in readings:
+                if reading in norm_text and reading not in state.mentioned_readings:
+                    state.mentioned_readings.append(reading)
 
         for sea_zone, aliases in SEA_ZONE_ALIASES.items():
             for alias in aliases:
@@ -203,11 +314,39 @@ class BeaconDialogLexerService:
 
         bindings: list[CorefBinding] = []
         supplemental_tokens: list[str] = []
+        pronoun_spans: list[tuple[int, int]] = []
+        pending_pronouns: list[tuple[str, str, tuple[int, int]]] = []
         for pronoun, target_kind in PRONOUN_SPECS:
             start = norm_text.find(pronoun)
             if start == -1:
                 continue
-            span = self.build_span(turn.text, char_map, utf8_offsets, start, start + len(pronoun))
+            pronoun_spans.append((start, start + len(pronoun)))
+            pending_pronouns.append((pronoun, target_kind, (start, start + len(pronoun))))
+
+        # Device families named before this turn, plus any explicitly named now.
+        # A type mentioned *now* must not "resolve" a nickname in the same utterance
+        # when another family is also named (e.g. "RACON 的灯笼"), which stays ambiguous.
+        prior_types = [
+            t for t in state.mentioned_beacon_types if t not in hit_types
+        ]
+        supplemental_family: list[str] = []
+        ambiguities, conversation_resolved_types = self._detect_ambiguities(
+            norm_text=norm_text,
+            explicit_type_spans=explicit_type_spans,
+            pronoun_spans=pronoun_spans,
+            established_types=prior_types,
+            established_readings=list(state.mentioned_readings),
+        )
+        if conversation_resolved_types and not state.active_beacon_type:
+            only = next(iter(conversation_resolved_types))
+            state.active_beacon_type = only
+            # Carry the disambiguated family into the recall query so the nickname
+            # itself cannot pull clauses from the other candidate family.
+            if only.lower() not in norm_text:
+                supplemental_family.append(only)
+
+        for pronoun, target_kind, (start, end) in pending_pronouns:
+            span = self.build_span(turn.text, char_map, utf8_offsets, start, end)
             resolved_val = None
             resolved_kind = target_kind
             if target_kind == "station" and state.active_station_id:
@@ -231,9 +370,12 @@ class BeaconDialogLexerService:
         if state.active_station_id and state.active_station_id.lower() not in norm_text:
             supplemental_tokens.append(state.active_station_id)
         if state.active_beacon_type and not any(e.entity_type == "beacon_type" for e in entities):
-            supplemental_tokens.append(state.active_beacon_type)
+            if not any(a.slot == "beacon_type" for a in ambiguities):
+                supplemental_tokens.append(state.active_beacon_type)
         if state.active_sea_zone and not any(e.entity_type == "sea_zone" for e in entities):
             supplemental_tokens.append(state.active_sea_zone)
+
+        supplemental_tokens.extend(supplemental_family)
 
         dedup_supplements = list(dict.fromkeys(supplemental_tokens))
         resolved_query = norm_text if not dedup_supplements else f"{norm_text} {' '.join(dedup_supplements)}"
@@ -250,6 +392,8 @@ class BeaconDialogLexerService:
             resolved_query=resolved_query.strip(),
             intent=self._classify_intent(norm_text),
             detected_anomalies=anomalies,
+            ambiguities=tuple(ambiguities),
+            clarification_required=bool(ambiguities),
         )
 
     def lex_conversation(

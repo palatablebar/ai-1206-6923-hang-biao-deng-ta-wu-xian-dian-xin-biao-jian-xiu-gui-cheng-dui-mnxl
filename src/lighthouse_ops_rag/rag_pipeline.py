@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
@@ -32,6 +32,7 @@ from lighthouse_ops_rag.navaid_rev_resolver import (
     RevisionNode,
 )
 from lighthouse_ops_rag.optic_ground_check import (
+    GroundingReport,
     OpticGroundCheckService,
     SupportingClause,
 )
@@ -139,6 +140,32 @@ class LighthouseOpsRagPipeline:
         active_snap = self.edition_vault.get_active_state()
 
         all_clauses = list(self.clauses) + list(extra_clauses)
+
+        decision = "EMIT_CHECKLIST"
+        clarification: dict[str, Any] | None = None
+
+        # A colloquial device name that can denote several beacon families must be
+        # pinned down before retrieval, otherwise the checklist cites the wrong
+        # readings.  Unique antecedents from earlier turns or the authorized scope
+        # let the follow-up skip the question.
+        if final_turn.clarification_required:
+            unresolved = [
+                a for a in final_turn.ambiguities if a.slot in {"beacon_type", "reading"}
+            ]
+            if unresolved:
+                decision = "ASK_CLARIFICATION"
+                clarification = {
+                    "reason_code": unresolved[0].reason_code,
+                    "questions": [
+                        {
+                            "slot": a.slot,
+                            "surface": a.surface,
+                            "candidates": list(a.candidates),
+                        }
+                        for a in unresolved
+                    ],
+                }
+
         acl_report = self.acl_pruner.prune_before_retrieval(
             clauses=all_clauses,
             inspector=inspector,
@@ -166,6 +193,42 @@ class LighthouseOpsRagPipeline:
         surviving_clauses = [
             c for c in acl_report.authorized_clauses if c.doc_id in effective_set
         ]
+
+        # A colloquial nickname that can only denote one device family is not a
+        # recognition mistake.  Resolve it against the inspector's authorized ACL
+        # scope before scoring; if more than one family is reachable, retrieval
+        # alone could drift to the wrong readings and the request stays ambiguous.
+        if decision == "ASK_CLARIFICATION" and clarification:
+            still_unresolved = []
+            for question in clarification["questions"]:
+                if question["slot"] == "beacon_type":
+                    # A nickname is safe to resolve only when the recall basis itself
+                    # cannot reach the other candidate family: authorized by ACL,
+                    # still effective (not revoked/superseded), and not cycle-quarantined.
+                    authorized_types = {
+                        c.beacon_type
+                        for c in acl_report.authorized_clauses
+                        if c.status == "ACTIVE"
+                        and c.beacon_type is not None
+                        and c.doc_id in effective_set
+                    }
+                    reachable = [
+                        t for t in question["candidates"] if t in authorized_types
+                    ]
+                    if len(reachable) == 1:
+                        resolved_type = reachable[0]
+                        if resolved_type not in final_turn.resolved_query:
+                            final_turn = replace(
+                                final_turn,
+                                resolved_query=f"{final_turn.resolved_query} {resolved_type}",
+                            )
+                        continue
+                still_unresolved.append(question)
+            if not still_unresolved:
+                decision = "EMIT_CHECKLIST"
+                clarification = None
+            else:
+                clarification["questions"] = still_unresolved
 
         candidates = [
             ClauseCandidate(
@@ -209,8 +272,38 @@ class LighthouseOpsRagPipeline:
             clauses=supporting,
             candidate_sentences=candidate_sentences,
             revoked_doc_ids=all_revoked_ids,
+            emit_checklist=decision == "EMIT_CHECKLIST",
         )
+        if decision == "ASK_CLARIFICATION":
+            # A clarification turn must not leak an unverified checklist alongside it.
+            grounding = GroundingReport(
+                status="CLARIFICATION_REQUIRED",
+                reason_code=(
+                str(clarification["reason_code"]) if clarification else "AMBIGUOUS_REFERENCE"
+            ),
+                claims=(),
+                grounding_ratio=0.0,
+                cited_doc_ids=(),
+                cited_clause_ids=(),
+                blocked_revoked_doc_ids=grounding.blocked_revoked_doc_ids,
+                ood_diagnostics=grounding.ood_diagnostics,
+            )
+        elif grounding.status == "REFUSED_OOD":
+            decision = "REFUSE"
 
+        # Record the actual decision the system made, not just the grounding verdict,
+        # so that a clarification turn is archived as a clarification and a refusal
+        # as a refusal.
+        if decision == "ASK_CLARIFICATION":
+            record_status = "CLARIFICATION_ASKED"
+        elif decision == "REFUSE":
+            record_status = (
+                "REFUSED_IRRELEVANT"
+                if grounding.reason_code == "OOD_MAINTENANCE_UNRELATED"
+                else "REFUSED_OOD"
+            )
+        else:
+            record_status = grounding.status
         revoked_cite_count = len(set(grounding.cited_doc_ids) & all_revoked_ids)
         ledger_entry_id = entry_id or f"CHK-{uuid.uuid4().hex[:12]}"
         sea_zone = ",".join(inspector.allowed_sea_zones)
@@ -218,12 +311,14 @@ class LighthouseOpsRagPipeline:
             entry_id=ledger_entry_id,
             inspector_id=inspector.inspector_id,
             sea_zone=sea_zone,
-            decision_status=grounding.status,
+            decision_status=record_status,
             cited_clauses=grounding.cited_clause_ids,
             revoked_cite_count=revoked_cite_count,
             payload={
                 "session_id": session_id,
                 "resolved_query": final_turn.resolved_query,
+                "decision": decision,
+                "clarification": clarification,
                 "edition_version": active_snap.active_version,
                 "grounding_ratio": grounding.grounding_ratio,
                 "free_energy": grounding.ood_diagnostics.free_energy,
@@ -232,6 +327,11 @@ class LighthouseOpsRagPipeline:
         )
 
         return {
+            "decision": {
+                "outcome": decision,
+                "record_status": record_status,
+                "clarification": clarification,
+            },
             "edition": {
                 "active_version": active_snap.active_version,
                 "active_edition_id": active_snap.active_edition_id,
@@ -248,6 +348,8 @@ class LighthouseOpsRagPipeline:
                     "anomalies": list(final_turn.detected_anomalies),
                     "entities": [asdict(e) for e in final_turn.entities],
                     "coref_bindings": [asdict(b) for b in final_turn.coref_bindings],
+                    "ambiguities": [asdict(a) for a in final_turn.ambiguities],
+                    "clarification_required": final_turn.clarification_required,
                 },
             },
             "acl_pruning": {
