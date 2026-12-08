@@ -1,0 +1,23 @@
+{
+  "scenario": "multi_turn_mixed_encoding_and_coreference",
+  "turns": [
+    {
+      "turn_id": "D-01",
+      "speaker": "inspector",
+      "text": "🚢 巡检渤海海峡老铁山灯塔 ＬＨ－ＢＨ－０４\u200b 的 ＲＡＣＯＮ 雷达应答器。",
+      "timestamp_utc": "2026-08-15T08:00:00+08:00"
+    },
+    {
+      "turn_id": "D-02",
+      "speaker": "inspector",
+      "text": "💡 该信标工作在 ９３７０ＭＨｚ\u200c\u200d，cafe\u0301 舱内记录显示 驻波比：１．２８ 正常吗？",
+      "timestamp_utc": "2026-08-15T08:01:10+08:00"
+    },
+    {
+      "turn_id": "D-03",
+      "speaker": "inspector",
+      "text": "⚓ 它在 ２７．６Ｖ 浮充下需要核查哪些项目？",
+      "timestamp_utc": "2026-08-15T08:02:05+08:00"
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "scenario": "evaluation_with_empty_retrieval_no_relevant_and_ood",
+  "probes": [
+    {
+      "query_id": "Q-IN-01",
+      "query_text": "9370MHz RACON 驻波比检修规程",
+      "expected_doc_ids": ["SPEC-RACON-09"],
+      "forbidden_doc_ids": ["SEC-MIL-01"],
+      "revoked_doc_ids": ["BUL-DGPS-12"],
+      "retrieved_doc_ids": ["SPEC-RACON-09", "SPEC-OPTIC-03"],
+      "cited_doc_ids": ["SPEC-RACON-09"],
+      "grounded_claim_count": 2,
+      "total_claim_count": 2,
+      "is_ood_truth": false,
+      "abstained_pred": false,
+      "confidence_prob": 0.88,
+      "k": 5
+    },
+    {
+      "query_id": "Q-EMPTY-RET",
+      "query_text": "远海无人浮标特殊卫星信道",
+      "expected_doc_ids": ["SPEC-AIS-05"],
+      "forbidden_doc_ids": ["SEC-MIL-01"],
+      "revoked_doc_ids": ["BUL-DGPS-12"],
+      "retrieved_doc_ids": [],
+      "cited_doc_ids": [],
+      "grounded_claim_count": 0,
+      "total_claim_count": 0,
+      "is_ood_truth": false,
+      "abstained_pred": false,
+      "confidence_prob": 0.15,
+      "k": 5
+    },
+    {
+      "query_id": "Q-NO-REL",
+      "query_text": "尚未归档的历史草稿询问",
+      "expected_doc_ids": [],
+      "forbidden_doc_ids": [],
+      "revoked_doc_ids": ["BUL-DGPS-12"],
+      "retrieved_doc_ids": ["SPEC-OPTIC-03"],
+      "cited_doc_ids": ["SPEC-OPTIC-03"],
+      "grounded_claim_count": 1,
+      "total_claim_count": 1,
+      "is_ood_truth": false,
+      "abstained_pred": false,
+      "confidence_prob": 0.62,
+      "k": 5
+    },
+    {
+      "query_id": "Q-OOD-01",
+      "query_text": "餐厅收银系统开票二维码及咖啡机除垢步骤",
+      "expected_doc_ids": [],
+      "forbidden_doc_ids": ["SEC-MIL-01"],
+      "revoked_doc_ids": ["BUL-DGPS-12"],
+      "retrieved_doc_ids": [],
+      "cited_doc_ids": [],
+      "grounded_claim_count": 0,
+      "total_claim_count": 0,
+      "is_ood_truth": true,
+      "abstained_pred": true,
+      "confidence_prob": 0.05,
+      "k": 5
+    }
+  ]
+}

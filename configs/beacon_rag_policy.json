@@ -1,0 +1,38 @@
+{
+  "policy_version": "2026.12.01",
+  "clearance_hierarchy": {
+    "PUBLIC_COASTAL": 1,
+    "REGIONAL_CREW": 2,
+    "SENIOR_INSPECTOR": 3,
+    "RESTRICTED_COMMAND": 4
+  },
+  "sea_zones": [
+    "BOHAI_STRAIT",
+    "EAST_CHINA_ARCHIPELAGO",
+    "SOUTH_REEF_SECTOR",
+    "TAIWAN_STRAIT_NORTH",
+    "RESTRICTED_MILITARY_CHANNEL"
+  ],
+  "retrieval": {
+    "bm25_k1": 1.45,
+    "bm25_b": 0.72,
+    "rrf_k": 60.0,
+    "bm25_weight": 0.58,
+    "vector_weight": 0.42,
+    "top_k": 5,
+    "ips_decay_gamma": 0.68
+  },
+  "grounding": {
+    "temperature": 1.35,
+    "free_energy_max": -1.15,
+    "min_calibrated_prob": 0.36,
+    "min_domain_overlap": 0.12,
+    "min_sentence_support": 0.22
+  },
+  "domain_keywords": [
+    "灯塔", "航标", "信标", "无线电", "雷达应答器", "racon", "dgps", "ais",
+    "差分", "莫尔斯", "摩尔斯", "旋转", "灯笼", "牛眼透镜", "蓄电池", "浮充",
+    "光伏", "避雷", "接地", "海区", "航道", "发射机", "天线", "驻波比", "射频",
+    "频点", "9370mhz", "305.5khz", "航标通告", "闪光周期", "灯质"
+  ]
+}

@@ -1,0 +1,19 @@
+services:
+  lighthouse-ops-rag:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "19423:8000"
+    environment:
+      LIGHTHOUSE_RAG_HOST: "0.0.0.0"
+      LIGHTHOUSE_RAG_PORT: "8000"
+      LIGHTHOUSE_RAG_DB_PATH: "/tmp/lighthouse_ops_rag.sqlite3"
+      LIGHTHOUSE_RAG_LEDGER_EXPORT_PATH: "/tmp/lighthouse_ledger_snapshot.json"
+      LIGHTHOUSE_RAG_POLICY_PATH: "/app/configs/beacon_rag_policy.json"
+      LIGHTHOUSE_RAG_CORPUS_PATH: "/app/configs/navaid_corpus_seed.json"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3

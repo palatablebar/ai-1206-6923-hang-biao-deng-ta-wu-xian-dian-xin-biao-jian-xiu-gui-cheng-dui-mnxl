@@ -1,0 +1,47 @@
+{
+  "scenario": "revision_cycles_self_loop_and_revoked_docs",
+  "nodes": [
+    {
+      "doc_id": "NTM-CYCLE-A",
+      "status": "ACTIVE",
+      "edition_version": 3,
+      "supersedes": ["NTM-CYCLE-B"],
+      "superseded_by": null
+    },
+    {
+      "doc_id": "NTM-CYCLE-B",
+      "status": "ACTIVE",
+      "edition_version": 2,
+      "supersedes": ["NTM-CYCLE-A"],
+      "superseded_by": null
+    },
+    {
+      "doc_id": "NTM-SELFLOOP-X",
+      "status": "ACTIVE",
+      "edition_version": 1,
+      "supersedes": ["NTM-SELFLOOP-X"],
+      "superseded_by": null
+    },
+    {
+      "doc_id": "NTM-LEGACY-01",
+      "status": "SUPERSEDED",
+      "edition_version": 1,
+      "supersedes": [],
+      "superseded_by": "SPEC-RACON-09"
+    },
+    {
+      "doc_id": "BUL-DGPS-12",
+      "status": "REVOKED",
+      "edition_version": 1,
+      "supersedes": [],
+      "superseded_by": null
+    },
+    {
+      "doc_id": "SPEC-RACON-09",
+      "status": "ACTIVE",
+      "edition_version": 2,
+      "supersedes": ["NTM-LEGACY-01"],
+      "superseded_by": null
+    }
+  ]
+}

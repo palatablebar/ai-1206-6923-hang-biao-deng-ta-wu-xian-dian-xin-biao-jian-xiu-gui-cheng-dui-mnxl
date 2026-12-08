@@ -1,0 +1,15 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lighthouse_ops_rag"
+version = "0.1.0"
+description = "Maritime lighthouse and radio beacon maintenance RAG engine with sea-area ACL pruning and revision invalidation."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
